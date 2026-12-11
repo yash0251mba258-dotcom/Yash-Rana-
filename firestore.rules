@@ -1,0 +1,128 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Validation blueprint: UserProfile
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.email is string && data.email.size() <= 254
+        && data.photoURL is string && data.photoURL.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation blueprint: SavedAnalysis
+    function isValidSavedAnalysis(data, analysisId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'title', 'fileName', 'selectedSheet',
+          'rowCount', 'columnCount', 'businessQuestion', 'targetColumn',
+          'likelyDomain', 'profile', 'advisor', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'title', 'fileName', 'selectedSheet',
+          'rowCount', 'columnCount', 'businessQuestion', 'targetColumn',
+          'likelyDomain', 'profile', 'advisor', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == analysisId
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 260
+        && data.selectedSheet is string && data.selectedSheet.size() <= 128
+        && data.rowCount is int && data.rowCount >= 0
+        && data.columnCount is int && data.columnCount >= 0
+        && data.businessQuestion is string && data.businessQuestion.size() <= 1000
+        && data.targetColumn is string && data.targetColumn.size() <= 200
+        && data.likelyDomain is string && data.likelyDomain.size() <= 200
+        && data.profile is map
+        && (data.advisor == null || data.advisor is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Private user profiles (PII isolated strictly to owner)
+    match /users/{userId} {
+      allow get: if isVerified() && isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoURL', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(userId) && isOwner(userId);
+    }
+
+    // Saved analyses owned by authenticated user
+    match /analyses/{analysisId} {
+      allow get: if isVerified()
+        && isValidId(analysisId)
+        && existing().ownerId == request.auth.uid;
+      allow list: if isVerified()
+        && existing().ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(analysisId)
+        && isValidSavedAnalysis(incoming(), analysisId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(analysisId)
+        && existing().ownerId == request.auth.uid
+        && isValidSavedAnalysis(incoming(), analysisId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'businessQuestion', 'targetColumn', 'likelyDomain',
+          'profile', 'advisor', 'updatedAt'
+        ]);
+      allow delete: if isVerified()
+        && isValidId(analysisId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}

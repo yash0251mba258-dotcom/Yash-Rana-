@@ -1,0 +1,6 @@
+{
+  "name": "AlgoAdvisor",
+  "description": "Profile any uploaded CSV or Excel dataset and receive tailored machine learning, statistical, and analytical recommendations.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

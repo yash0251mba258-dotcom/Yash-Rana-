@@ -269,6 +269,7 @@ export default function App() {
         setAiError({
           message: apiErr?.message ?? 'Failed to reach AI advisory service. Please retry.',
           code: apiErr?.code ?? 'UNKNOWN',
+          status: apiErr?.status,
           retryable: apiErr?.retryable ?? true,
         });
       } finally {

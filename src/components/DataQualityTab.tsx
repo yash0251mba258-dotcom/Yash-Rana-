@@ -187,7 +187,12 @@ export const DataQualityTab: React.FC<DataQualityTabProps> = ({
 
         {!aiLoading && aiError && (
           <div className="p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div className="text-sm text-red-700">{aiError.message}</div>
+            <div className="space-y-1">
+              <div className="text-sm text-red-700 break-words">{aiError.message}</div>
+              {aiError.code && (
+                <div className="text-[11px] font-mono text-red-600">Code: {aiError.code}</div>
+              )}
+            </div>
             <button
               type="button"
               onClick={onRetryAi}

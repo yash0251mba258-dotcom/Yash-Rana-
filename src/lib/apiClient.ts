@@ -3,7 +3,23 @@ import type { AdvisorResponse, AnalyzeRequestPayload, DatasetProfile } from '../
 export interface AnalyzeApiError {
   message: string;
   code: string;
+  status?: number;
   retryable: boolean;
+}
+
+function summarizeNonJsonBody(rawText: string): string {
+  const withoutScripts = rawText
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!withoutScripts) return 'Empty response body';
+  return withoutScripts.length > 260 ? `${withoutScripts.slice(0, 260)}…` : withoutScripts;
+}
+
+function formatHttpStatus(res: Response): string {
+  return res.statusText ? `HTTP ${res.status} ${res.statusText}` : `HTTP ${res.status}`;
 }
 
 export function buildAnalyzePayload(
@@ -53,13 +69,15 @@ export function buildAnalyzePayload(
             }
           : undefined;
 
+        const truncateCell = (s: string) => (s.length > 140 ? `${s.slice(0, 140)}…` : s);
+
         return {
           name: col.name,
           inferredType: col.inferredType,
           missingCount: col.missingCount,
           missingPct: Number(col.missingPct.toFixed(2)),
           uniqueCount: col.uniqueCount,
-          sampleValues: col.maskedSampleValues,
+          sampleValues: col.maskedSampleValues.slice(0, 4).map(truncateCell),
           isConstant: col.isConstant,
           isHighCardinality: col.isHighCardinality,
           numbersStoredAsTextCount: col.numbersStoredAsTextCount,
@@ -72,11 +90,21 @@ export function buildAnalyzePayload(
           piiCategories: col.piiCategories,
         };
       }),
-      correlations: profile.correlations,
+      correlations: {
+        columns: profile.correlations.columns.slice(0, 15),
+        matrix: profile.correlations.matrix.slice(0, 15).map((row) => row.slice(0, 15)),
+        strongPairs: profile.correlations.strongPairs,
+      },
       classBalances: profile.classBalances,
       qualityIssues: profile.qualityIssues,
     },
-    sampleRows: profile.maskedSampleRows.slice(0, 10),
+    sampleRows: profile.maskedSampleRows.slice(0, 10).map((row) => {
+      const compactRow: Record<string, string> = {};
+      for (const [k, v] of Object.entries(row)) {
+        compactRow[k] = v.length > 140 ? `${v.slice(0, 140)}…` : v;
+      }
+      return compactRow;
+    }),
     businessQuestion: businessQuestion?.trim() || undefined,
     targetColumn: targetColumn?.trim() || undefined,
   };
@@ -102,8 +130,9 @@ export async function requestAdvisorAnalysis(
     if (err instanceof DOMException && err.name === 'AbortError') {
       throw err;
     }
+    const detail = err instanceof Error ? err.message : String(err);
     const errObj: AnalyzeApiError = {
-      message: 'Network error communicating with the analysis server. Please retry.',
+      message: `Network error calling POST /api/analyze: ${detail}`,
       code: 'NETWORK_ERROR',
       retryable: true,
     };
@@ -115,19 +144,27 @@ export async function requestAdvisorAnalysis(
   try {
     json = JSON.parse(text);
   } catch {
+    const snippet = summarizeNonJsonBody(text);
     const errObj: AnalyzeApiError = {
-      message: `Server returned an unexpected response (HTTP ${res.status}). Please retry.`,
-      code: 'BAD_GATEWAY',
-      retryable: true,
+      message: `${formatHttpStatus(res)} from POST /api/analyze: ${snippet}`,
+      code: res.status === 404 ? 'ENDPOINT_NOT_FOUND' : 'NON_JSON_RESPONSE',
+      status: res.status,
+      retryable: res.status >= 500 || res.status === 404,
     };
     throw errObj;
   }
 
   if (!res.ok) {
-    const data = json as Partial<AnalyzeApiError> & { error?: string };
+    const data = json as Partial<AnalyzeApiError> & { error?: string; status?: number };
+    const serverMsg = data.error ?? data.message ?? 'Unexpected server error.';
+    const statusLabel = formatHttpStatus(res);
+    const formattedMessage = serverMsg.startsWith(`HTTP ${res.status}`)
+      ? serverMsg
+      : `${statusLabel} — ${serverMsg}`;
     const errObj: AnalyzeApiError = {
-      message: data.error ?? data.message ?? `Analysis failed (HTTP ${res.status}).`,
+      message: formattedMessage,
       code: data.code ?? 'SERVER_ERROR',
+      status: data.status ?? res.status,
       retryable: data.retryable ?? res.status >= 500,
     };
     throw errObj;

@@ -125,58 +125,102 @@ export const OverviewTab: React.FC<OverviewTabProps> = ({
       </section>
 
       {/* AI Dataset Summary & Domain */}
-      <section className="bg-white border border-slate-200 rounded-lg p-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4">
+      <section className="bg-white border border-slate-200 rounded-lg p-6 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <h3 className="text-base font-display font-semibold text-slate-900">
             Dataset Summary &amp; Likely Domain
           </h3>
-          {advisor && (
-            <div className="text-xs text-slate-500">
-              Domain: <span className="font-medium text-slate-800">{advisor.datasetSummary.likelyDomain}</span>
-              {' · '}
-              Readiness: <span className="font-medium text-slate-800">{advisor.datasetSummary.dataReadiness}</span>
-            </div>
+          {!aiLoading && !advisor && (
+            <button
+              type="button"
+              onClick={onRetryAi}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-600 hover:bg-blue-700 rounded-md transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              {aiError ? 'Retry Analysis' : 'Generate AI Summary'}
+            </button>
           )}
         </div>
 
         {aiLoading && (
-          <div className="space-y-3 animate-pulse">
-            <div className="h-4 bg-slate-200 rounded w-3/4" />
-            <div className="h-4 bg-slate-200 rounded w-full" />
-            <div className="h-4 bg-slate-200 rounded w-5/6" />
+          <div className="space-y-3">
+            <div className="text-xs text-slate-500">
+              Inferring likely domain, readiness, and structural observations...
+            </div>
+            <div className="space-y-2.5 animate-pulse">
+              <div className="h-4 bg-slate-200 rounded w-3/4" />
+              <div className="h-4 bg-slate-200 rounded w-full" />
+              <div className="h-4 bg-slate-200 rounded w-5/6" />
+            </div>
           </div>
         )}
 
         {!aiLoading && aiError && (
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 bg-red-50 border border-red-200 rounded-md">
-            <div className="flex items-start gap-3">
-              <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
-              <div>
-                <div className="text-sm font-medium text-red-900">AI Advisory Unavailable</div>
-                <div className="text-xs text-red-700 mt-0.5">{aiError.message}</div>
+          <div className="space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 bg-red-50 border border-red-200 rounded-md">
+              <div className="flex items-start gap-3">
+                <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+                <div>
+                  <div className="text-sm font-medium text-red-900">
+                    AI Advisory Unavailable{aiError.status ? ` (HTTP ${aiError.status})` : ''}
+                  </div>
+                  <div className="text-xs text-red-700 mt-0.5 break-words">{aiError.message}</div>
+                  {aiError.code && (
+                    <div className="text-[11px] font-mono text-red-600 mt-1">Code: {aiError.code}</div>
+                  )}
+                </div>
               </div>
+              <button
+                type="button"
+                onClick={onRetryAi}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Retry Analysis
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={onRetryAi}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-red-600 hover:bg-red-700 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              Retry Analysis
-            </button>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Deterministic summary: <span className="font-mono text-slate-800">{profile.fileName}</span> has{' '}
+              {profile.rowCount.toLocaleString()} rows and {profile.columnCount} columns ({typeCounts.numeric} numeric,{' '}
+              {typeCounts.categorical} categorical, {typeCounts.boolean} boolean, {typeCounts.datetime} datetime,{' '}
+              {typeCounts.free_text} free text, {typeCounts.id} identifier), with{' '}
+              {profile.totalMissingPct.toFixed(1)}% missing cells and {profile.duplicateRowCount.toLocaleString()} duplicate rows.
+            </p>
           </div>
+        )}
+
+        {!aiLoading && !aiError && !advisor && (
+          <p className="text-sm text-slate-600 leading-relaxed">
+            Deterministic profile loaded for <span className="font-mono text-slate-800">{profile.fileName}</span> ({profile.rowCount.toLocaleString()} rows × {profile.columnCount} columns). Click <strong className="font-medium text-slate-900">Generate AI Summary</strong> to infer the domain and generate modeling recommendations.
+          </p>
         )}
 
         {!aiLoading && !aiError && advisor && (
           <div className="space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 p-4 bg-slate-50 border border-slate-200 rounded-md text-xs">
+              <div>
+                <div className="text-slate-500 font-medium">Likely Domain</div>
+                <div className="text-sm font-semibold text-slate-900 mt-0.5">
+                  {advisor.datasetSummary?.likelyDomain || 'General Tabular Dataset'}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500 font-medium">Data Readiness</div>
+                <div className="text-sm text-slate-800 mt-0.5 leading-snug">
+                  {advisor.datasetSummary?.dataReadiness || 'See Data Quality tab for details.'}
+                </div>
+              </div>
+            </div>
+
             <p className="text-sm text-slate-700 leading-relaxed max-w-4xl">
-              {advisor.datasetSummary.overview}
+              {advisor.datasetSummary?.overview}
             </p>
-            {advisor.datasetSummary.keyObservations.length > 0 && (
+
+            {(advisor.datasetSummary?.keyObservations?.length ?? 0) > 0 && (
               <div className="pt-3 border-t border-slate-100">
                 <div className="text-xs font-medium text-slate-500 mb-2">Key Structural Observations</div>
                 <ul className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-1.5 text-sm text-slate-700">
-                  {advisor.datasetSummary.keyObservations.map((obs, idx) => (
+                  {(advisor.datasetSummary?.keyObservations ?? []).map((obs, idx) => (
                     <li key={idx} className="flex items-start gap-2">
                       <span className="text-blue-600 font-mono text-xs mt-1">•</span>
                       <span>{obs}</span>

@@ -14,9 +14,18 @@ import type {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-const PORT = Number(process.env.PORT || 3000);
+function resolvePort(): number {
+  const portFlagIdx = process.argv.indexOf('--port');
+  if (portFlagIdx !== -1 && process.argv[portFlagIdx + 1]) {
+    const parsed = Number(process.argv[portFlagIdx + 1]);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  return Number(process.env.PORT || 3000);
+}
+
+const PORT = resolvePort();
 const MODEL_NAME = 'gemini-4-hydrogen';
-const REQUEST_TIMEOUT_MS = 75_000;
+const REQUEST_TIMEOUT_MS = 50_000;
 
 const ADVISOR_RESPONSE_SCHEMA = {
   type: Type.OBJECT,
@@ -277,19 +286,15 @@ function sanitizeAdvisorResponse(
 function buildAdvisorPrompt(payload: AnalyzeRequestPayload): string {
   const validColNames = payload.profile.columns.map((c) => c.name);
 
-  return JSON.stringify(
-    {
-      validColumnNames: validColNames,
-      userContext: {
-        businessQuestion: payload.businessQuestion?.trim() || null,
-        selectedTargetColumn: payload.targetColumn?.trim() || null,
-      },
-      datasetProfile: payload.profile,
-      maskedSampleRows: payload.sampleRows.slice(0, 10),
+  return JSON.stringify({
+    validColumnNames: validColNames,
+    userContext: {
+      businessQuestion: payload.businessQuestion?.trim() || null,
+      selectedTargetColumn: payload.targetColumn?.trim() || null,
     },
-    null,
-    2
-  );
+    datasetProfile: payload.profile,
+    maskedSampleRows: payload.sampleRows.slice(0, 10),
+  });
 }
 
 const SYSTEM_INSTRUCTION = `You are AlgoAdvisor, a senior machine learning architect and statistician.
@@ -298,16 +303,16 @@ You receive a deterministic statistical profile, correlation matrix, class balan
 STRICT RULES:
 1. COLUMN GROUNDING: Every column name you reference anywhere (targetVariable, inputVariables, excludedVariables, preprocessingSteps.columns, statisticalTechniques.columnsToUse) MUST be copied character-for-character from "validColumnNames". Never invent, rename, or infer columns that do not exist in "validColumnNames".
 2. NO FABRICATED TRAINING OR METRICS: You have NOT trained any model on this data. NEVER claim a model was trained, fitted, or evaluated, and NEVER invent or report accuracy, F1, AUC, precision, recall, RMSE, MAE, or R-squared numbers. The "suitabilityScore" (0-100) reflects theoretical algorithmic fit to the dataset structure only.
-3. FEASIBLE OBJECTIVES ONLY: Propose ALL feasible ML/analytical objectives (e.g., Classification, Regression, Clustering, Time-Series Forecasting, Anomaly Detection, Association Rule Mining, Survival Analysis, Text Analytics / NLP, Dimensionality Reduction) ONLY where the dataset's actual columns and types genuinely support them. For example:
+3. FEASIBLE OBJECTIVES ONLY: Propose feasible ML/analytical objectives (e.g., Classification, Regression, Clustering, Time-Series Forecasting, Anomaly Detection, Association Rule Mining, Survival Analysis, Text Analytics / NLP, Dimensionality Reduction) ONLY where the dataset's actual columns and types genuinely support them. For example:
    - Only propose Forecasting if a datetime column and time-varying metrics exist.
    - Only propose Survival Analysis if time-to-event / duration AND event-indicator columns exist.
    - Only propose Text Analytics if free_text columns exist.
    - If the user specified selectedTargetColumn, include and prioritize feasible supervised objectives for that target, plus relevant unsupervised or analytical objectives.
-4. UNRESTRICTED ALGORITHMS: Do NOT restrict recommendations to any fixed list. Recommend 3 to 5 ranked algorithms per objective drawn from the full breadth of ML, deep tabular, statistical, boosting, kernel, Bayesian, time-series, density, or NLP methods best matched to row count, feature types, skew, outliers, missingness, and class balance.
+4. UNRESTRICTED ALGORITHMS: Do NOT restrict recommendations to any fixed list. Recommend 3 to 5 ranked algorithms per objective drawn from the full breadth of ML, deep tabular, statistical, boosting, kernel, Bayesian, time-series, density, or NLP methods best matched to row count, feature types, skew, outliers, missingness, and class balance. Keep each algorithm name clean and concise.
 5. EXPLICIT EXCLUSIONS: In each objective's excludedVariables, list relevant dataset columns that should NOT be used as inputs (e.g. ID columns, constant columns, post-outcome leakage candidates, excessive missingness, or raw unencoded free text when using tabular models) and explain why.
 6. TIE PREPROCESSING TO NAMED COLUMNS: Reference exact column names when specifying imputation, formatting cleanup (e.g. currency/percentage strings), date normalization, outlier treatment, encoding, or scaling.
 7. STATISTICAL TECHNIQUES: Recommend concrete hypothesis tests, correlation/association methods, group comparison tests, or structural diagnostics using exact column names from validColumnNames.
-8. CONCISE & PRACTICAL: Keep rationale, pros, cons, and business insights concrete, grounded in the observed data, and free of hype.`;
+8. CONCISE & PRACTICAL: Keep likelyDomain to 2-6 words, dataReadiness to 1 concise sentence, and all rationale/pros/cons/insights crisp (1-2 sentences each) so the full structured JSON remains focused and fast.`;
 
 function parseGeminiJson(rawText: string): AdvisorResponse {
   let cleaned = rawText.trim();
@@ -319,18 +324,24 @@ function parseGeminiJson(rawText: string): AdvisorResponse {
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '5mb' }));
+  app.use(express.json({ limit: '10mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
+    res.json({
+      ok: true,
+      hasGeminiKey: Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY !== 'MY_GEMINI_API_KEY'),
+      model: MODEL_NAME,
+    });
   });
 
   app.post('/api/analyze', async (req, res) => {
-    const apiKey = process.env.GEMINI_API_KEY;
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
     if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+      console.error('[POST /api/analyze] Missing or placeholder GEMINI_API_KEY in server environment.');
       res.status(500).json({
         error: 'Gemini API key is not configured on the server. Please set GEMINI_API_KEY in Settings > Secrets.',
         code: 'MISSING_API_KEY',
+        status: 500,
         retryable: false,
       });
       return;
@@ -338,9 +349,11 @@ async function startServer() {
 
     const body = req.body as AnalyzeRequestPayload | undefined;
     if (!body || !body.profile || !Array.isArray(body.profile.columns) || body.profile.columns.length === 0) {
+      console.warn('[POST /api/analyze] Invalid payload: missing profile or columns.');
       res.status(400).json({
         error: 'Invalid analysis payload: dataset profile and columns are required.',
         code: 'BAD_REQUEST',
+        status: 400,
         retryable: false,
       });
       return;
@@ -348,9 +361,11 @@ async function startServer() {
 
     const validColumns = new Set(body.profile.columns.map((c) => c.name));
     if (body.targetColumn && body.targetColumn.trim() !== '' && !validColumns.has(body.targetColumn)) {
+      console.warn('[POST /api/analyze] Invalid target column requested:', body.targetColumn);
       res.status(400).json({
         error: `Selected target column "${body.targetColumn}" does not exist in the dataset.`,
         code: 'INVALID_TARGET',
+        status: 400,
         retryable: false,
       });
       return;
@@ -367,90 +382,240 @@ async function startServer() {
 
     const prompt = buildAdvisorPrompt(body);
 
+    const extractErrorDetails = (err: unknown) => {
+      const errAny = err as { status?: number; statusCode?: number; code?: string | number; message?: string; name?: string };
+      const rawMessage = err instanceof Error ? err.message : String(err);
+      const name = err instanceof Error ? err.name : '';
+      let numericStatus =
+        typeof errAny?.status === 'number'
+          ? errAny.status
+          : typeof errAny?.statusCode === 'number'
+            ? errAny.statusCode
+            : undefined;
+      let cleanMessage = rawMessage;
+      let apiStatusStr: string | undefined;
+
+      try {
+        const parsedErr = JSON.parse(rawMessage) as {
+          error?: { code?: number; message?: string; status?: string };
+          message?: string;
+        };
+        if (parsedErr?.error?.message) cleanMessage = parsedErr.error.message;
+        else if (parsedErr?.message) cleanMessage = parsedErr.message;
+        if (!numericStatus && typeof parsedErr?.error?.code === 'number') {
+          numericStatus = parsedErr.error.code;
+        }
+        if (parsedErr?.error?.status) {
+          apiStatusStr = parsedErr.error.status;
+        }
+      } catch {
+        // Keep rawMessage when not JSON
+      }
+
+      return { rawMessage, cleanMessage, name, numericStatus, apiStatusStr };
+    };
+
     try {
       const timeoutPromise = new Promise<never>((_resolve, reject) => {
         setTimeout(() => {
-          const err = new Error('The AI advisory request timed out after 75 seconds.');
+          const err = new Error('The AI advisory request timed out after 50 seconds.');
           err.name = 'TimeoutError';
           reject(err);
         }, REQUEST_TIMEOUT_MS);
       });
 
-      const response = await Promise.race([
-        ai.models.generateContent({
-          model: MODEL_NAME,
+      const isTransientOrTimeoutError = (err: unknown): boolean => {
+        const { rawMessage, name, numericStatus } = extractErrorDetails(err);
+        if (name === 'TimeoutError' || name === 'AbortError') return true;
+        if (numericStatus === 503 || numericStatus === 500 || numericStatus === 502 || numericStatus === 504) return true;
+        return /503|UNAVAILABLE|high demand|overloaded|500|INTERNAL|ECONNRESET|timeout|ETIMEDOUT|ABORT/i.test(rawMessage);
+      };
+
+      const invokeModelWithTimeout = async (modelName: string, timeoutMs: number) => {
+        const isGemini4 = modelName.startsWith('gemini-4-');
+        const callPromise = ai.models.generateContent({
+          model: modelName,
           contents: prompt,
           config: {
             systemInstruction: SYSTEM_INSTRUCTION,
             responseMimeType: 'application/json',
             responseSchema: ADVISOR_RESPONSE_SCHEMA,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+            thinkingConfig: {
+              thinkingLevel: isGemini4 ? ThinkingLevel.LOW : ThinkingLevel.MINIMAL,
+            },
+            httpOptions: {
+              timeout: timeoutMs,
+            },
           },
-        }),
-        timeoutPromise,
-      ]);
-
-      const rawText = response.text;
-      if (!rawText || rawText.trim() === '') {
-        res.status(502).json({
-          error: 'The AI advisor returned an empty response. Please retry.',
-          code: 'EMPTY_RESPONSE',
-          retryable: true,
         });
-        return;
-      }
-
-      let parsed: AdvisorResponse;
-      try {
-        parsed = parseGeminiJson(rawText);
-      } catch {
-        res.status(502).json({
-          error: 'The AI advisor returned invalid JSON output. Please retry the analysis.',
-          code: 'INVALID_JSON',
-          retryable: true,
+        const perAttemptTimeout = new Promise<never>((_resolve, reject) => {
+          setTimeout(() => {
+            const err = new Error(`Model ${modelName} timed out after ${Math.round(timeoutMs / 1000)}s`);
+            err.name = 'TimeoutError';
+            reject(err);
+          }, timeoutMs);
         });
-        return;
-      }
+        return Promise.race([callPromise, perAttemptTimeout]);
+      };
 
+      const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+      const callWithRetries = async () => {
+        const attempts: Array<{ model: string; timeoutMs: number; delayMs: number }> = [
+          { model: MODEL_NAME, timeoutMs: 16_000, delayMs: 0 },
+          { model: 'gemini-3.5-flash-lite', timeoutMs: 20_000, delayMs: 0 },
+          { model: 'gemini-3.5-flash-lite', timeoutMs: 25_000, delayMs: 500 },
+        ];
+        let lastErr: unknown;
+        for (let i = 0; i < attempts.length; i++) {
+          const step = attempts[i];
+          if (step.delayMs > 0) await sleep(step.delayMs);
+          const startedAt = Date.now();
+          try {
+            const response = await invokeModelWithTimeout(step.model, step.timeoutMs);
+            const rawText = response.text;
+            if (!rawText || rawText.trim() === '') {
+              lastErr = new Error('EMPTY_RESPONSE');
+              console.warn(`[POST /api/analyze] Attempt ${i + 1}/${attempts.length} (${step.model}) returned empty response.`);
+              continue;
+            }
+            const parsed = parseGeminiJson(rawText);
+            console.log(
+              `[POST /api/analyze] Succeeded with ${step.model} in ${Date.now() - startedAt}ms`
+            );
+            return parsed;
+          } catch (err) {
+            lastErr = err;
+            const { cleanMessage, numericStatus } = extractErrorDetails(err);
+            console.warn(
+              `[POST /api/analyze] Attempt ${i + 1}/${attempts.length} (${step.model}) failed after ${Date.now() - startedAt}ms:`,
+              { status: numericStatus ?? null, message: cleanMessage }
+            );
+            const canFallback =
+              isTransientOrTimeoutError(err) ||
+              err instanceof SyntaxError ||
+              cleanMessage === 'EMPTY_RESPONSE';
+            if (!canFallback) {
+              throw err;
+            }
+          }
+        }
+        throw lastErr;
+      };
+
+      const parsed = await Promise.race([callWithRetries(), timeoutPromise]);
       const sanitized = sanitizeAdvisorResponse(parsed, validColumns);
       res.json(sanitized);
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err);
-      const name = err instanceof Error ? err.name : '';
+      const { rawMessage, cleanMessage, name, numericStatus, apiStatusStr } = extractErrorDetails(err);
 
-      if (name === 'TimeoutError' || /timeout|ETIMEDOUT|DEADLINE_EXCEEDED/i.test(message)) {
-        res.status(504).json({
-          error: 'Analysis timed out waiting for the AI model. Please retry.',
-          code: 'TIMEOUT',
-          retryable: true,
-        });
-        return;
-      }
-
-      if (/429|RESOURCE_EXHAUSTED|rate limit|quota/i.test(message)) {
-        res.status(429).json({
-          error: 'AI service rate limit or quota reached. Wait a few seconds and click Retry.',
-          code: 'RATE_LIMIT',
-          retryable: true,
-        });
-        return;
-      }
-
-      if (/API_KEY_INVALID|PERMISSION_DENIED|403|401/i.test(message)) {
-        res.status(403).json({
-          error: 'Gemini API authentication failed. Please check GEMINI_API_KEY in Settings > Secrets.',
-          code: 'AUTH_ERROR',
-          retryable: false,
-        });
-        return;
-      }
-
-      res.status(500).json({
-        error: `AI advisory failed: ${message}`,
-        code: 'UPSTREAM_ERROR',
-        retryable: true,
+      console.error('[POST /api/analyze] Request failed:', {
+        status: numericStatus ?? null,
+        apiStatus: apiStatusStr ?? null,
+        name,
+        message: cleanMessage,
+        rawError: err,
       });
+
+      // Nginx in this runtime intercepts 403/502/503/504 with HTML error pages.
+      // Use proxy-safe HTTP status when forwarded through proxy, while keeping exact status in JSON.
+      const viaReverseProxy = Boolean(req.headers['x-forwarded-host'] || req.headers['x-forwarded-for']);
+      const sendError = (realStatus: number, error: string, code: string, retryable: boolean) => {
+        const proxyIntercepted = realStatus === 403 || realStatus === 502 || realStatus === 503 || realStatus === 504;
+        const wireStatus = viaReverseProxy && proxyIntercepted ? (realStatus === 403 ? 401 : 500) : realStatus;
+        res.status(wireStatus).json({
+          error,
+          code,
+          status: realStatus,
+          retryable,
+        });
+      };
+
+      if (rawMessage === 'EMPTY_RESPONSE') {
+        sendError(502, 'The AI advisor returned an empty response. Please retry.', 'EMPTY_RESPONSE', true);
+        return;
+      }
+
+      if (err instanceof SyntaxError) {
+        sendError(
+          502,
+          `The AI advisor returned invalid JSON output (${cleanMessage}). Please retry the analysis.`,
+          'INVALID_JSON',
+          true
+        );
+        return;
+      }
+
+      if (name === 'TimeoutError' || /timeout|ETIMEDOUT|DEADLINE_EXCEEDED/i.test(rawMessage)) {
+        sendError(
+          504,
+          `Analysis timed out waiting for the AI model (${cleanMessage}). Please retry.`,
+          'TIMEOUT',
+          true
+        );
+        return;
+      }
+
+      if (numericStatus === 429 || /429|RESOURCE_EXHAUSTED|rate limit|quota/i.test(rawMessage)) {
+        sendError(429, `AI service rate limit or quota reached: ${cleanMessage}`, 'RATE_LIMIT', true);
+        return;
+      }
+
+      if (numericStatus === 503 || /503|UNAVAILABLE|high demand/i.test(rawMessage)) {
+        sendError(503, `AI service temporarily unavailable: ${cleanMessage}`, 'SERVICE_UNAVAILABLE', true);
+        return;
+      }
+
+      if (
+        numericStatus === 401 ||
+        numericStatus === 403 ||
+        /API_KEY_INVALID|PERMISSION_DENIED|403|401/i.test(rawMessage)
+      ) {
+        const authStatus = numericStatus === 401 ? 401 : 403;
+        sendError(
+          authStatus,
+          `Gemini API authentication failed: ${cleanMessage}. Please check GEMINI_API_KEY in Settings > Secrets.`,
+          'AUTH_ERROR',
+          false
+        );
+        return;
+      }
+
+      if (numericStatus === 404 || apiStatusStr === 'NOT_FOUND' || /NOT_FOUND|is not found for API version/i.test(rawMessage)) {
+        sendError(404, `Gemini model or endpoint not found (${MODEL_NAME}): ${cleanMessage}`, 'MODEL_NOT_FOUND', false);
+        return;
+      }
+
+      const outStatus = numericStatus && numericStatus >= 400 && numericStatus < 600 ? numericStatus : 500;
+      sendError(outStatus, `AI advisory failed: ${cleanMessage}`, apiStatusStr || 'UPSTREAM_ERROR', outStatus >= 500);
     }
+  });
+
+  app.use('/api', (req, res) => {
+    console.warn(`[API 404] Unmatched route: ${req.method} ${req.originalUrl}`);
+    res.status(404).json({
+      error: `API endpoint not found: ${req.method} ${req.originalUrl}`,
+      code: 'NOT_FOUND',
+      status: 404,
+      retryable: false,
+    });
+  });
+
+  app.use((err: unknown, req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (!req.path.startsWith('/api')) {
+      next(err);
+      return;
+    }
+    const errAny = err as { status?: number; statusCode?: number; type?: string; message?: string };
+    const status = errAny?.status ?? errAny?.statusCode ?? 500;
+    const message = errAny?.message || 'Unexpected server middleware error.';
+    console.error(`[API Middleware Error] ${req.method} ${req.originalUrl}:`, { status, type: errAny?.type, message, err });
+    res.status(status).json({
+      error: message,
+      code: errAny?.type || 'MIDDLEWARE_ERROR',
+      status,
+      retryable: status >= 500,
+    });
   });
 
   if (process.env.NODE_ENV !== 'production') {

@@ -43,9 +43,12 @@ export const ObjectivesTab: React.FC<ObjectivesTabProps> = ({
           <AlertTriangle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
           <div>
             <h3 className="text-sm font-semibold text-red-900">
-              Unable to Load Objective &amp; Algorithm Recommendations
+              Unable to Load Objective &amp; Algorithm Recommendations{aiError.status ? ` (HTTP ${aiError.status})` : ''}
             </h3>
-            <p className="text-xs text-red-700 mt-1">{aiError.message}</p>
+            <p className="text-xs text-red-700 mt-1 break-words">{aiError.message}</p>
+            {aiError.code && (
+              <p className="text-[11px] font-mono text-red-600 mt-1">Code: {aiError.code}</p>
+            )}
           </div>
         </div>
         <button
